@@ -1,0 +1,175 @@
+import os
+import cv2
+import time
+import itertools
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split
+import tensorflow as tf
+from tensorflow.keras import Sequential, Model
+from tensorflow.keras.layers import Input, Dense, Dropout, Flatten, Conv2D, GlobalAveragePooling2D, MaxPooling2D, BatchNormalization
+from tensorflow.keras.optimizers import Adam, RMSprop, Adamax
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+from tensorflow.keras.losses import CategoricalCrossentropy
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+
+#GENERATING DATASET
+def generate_dataset(path):
+    data = {'imgpath': [], 'labels': []}
+    
+    folders = os.listdir(path)
+    
+    for folder in folders:
+        folderpath = os.path.join(path, folder)
+        files = os.listdir(folderpath)
+        
+        for file in files:
+            filepath = os.path.join(folderpath, file)
+            
+            data['imgpath'].append(filepath)
+            data['labels'].append(folder)
+    
+    return pd.DataFrame(data)
+def dataset_splitter(dataset, train_size = 0.9, shuffle = True, random_state = 0):
+    train_df, val_df = train_test_split(dataset, train_size = train_size, shuffle = shuffle, random_state = random_state)
+
+    train_df = train_df.reset_index(drop = True)
+    val_df = val_df.reset_index(drop = True)
+    
+    return train_df, val_df
+
+dataset_path = 'C:\\Users\\Soha Raqshi\\Desktop\\random\\asl\\asl_alphabet_train'
+
+dataset = generate_dataset(dataset_path)
+
+dataset.head()
+
+train_df, val_df= dataset_splitter(dataset)
+
+print(f'\nTraining Dataframe of shape {train_df.shape}: \n{train_df.head()}')
+print(f'\nValidation Dataframe of shape {val_df.shape}: \n{val_df.head()}')
+
+#RESIZING IMAGES
+BATCH_SIZE = 32
+IMG_SIZE = (32, 32, 1)
+
+train_generator = ImageDataGenerator(1./255, 
+                                     rotation_range = 10, 
+                                     height_shift_range = 0.1, 
+                                     width_shift_range = 0.1)
+
+val_generator = ImageDataGenerator(1./255)
+
+train_images = train_generator.flow_from_dataframe(train_df, x_col='imgpath', y_col='labels',
+                                                   color_mode='grayscale', class_mode='categorical',
+                                                   batch_size=BATCH_SIZE, target_size=(32, 32),
+                                                   shuffle=True, seed=0)
+
+val_images = val_generator.flow_from_dataframe(val_df, x_col='imgpath', y_col='labels',
+                                               color_mode='grayscale', class_mode='categorical',
+                                               batch_size=BATCH_SIZE, target_size=(32, 32),
+                                               shuffle=False)
+
+
+output_shape = len(set(train_images.labels))
+
+#CNN MODEL
+model = Sequential([
+    Input(shape=IMG_SIZE, name='input_layer'),
+    
+    Conv2D(16, (3, 3), activation='relu'),
+    MaxPooling2D(pool_size=(2, 2)),
+    
+    Conv2D(32, (3, 3), activation='relu'),
+    MaxPooling2D(pool_size=(2, 2)),
+    
+    Conv2D(64, (3, 3), activation='relu'),
+    MaxPooling2D(pool_size=(2, 2)),
+    
+    GlobalAveragePooling2D(),
+    BatchNormalization(),
+    
+    Dense(512, activation='relu'),
+    Dropout(0.3),
+    
+    Dense(512, activation='relu'),
+    
+    Dense(output_shape, activation='softmax', name='output_layer')
+])
+model.compile(optimizer = Adamax(learning_rate = 1e-3), 
+              loss = CategoricalCrossentropy(), 
+              metrics = ['accuracy'])
+
+model.summary()
+
+#TRAAAAIIIINNNNNNN
+start_time = time.time()
+model_es = EarlyStopping(monitor = 'val_loss', mode = 'min', patience = 5, restore_best_weights = True)
+
+history = model.fit(train_images, validation_data = val_images, epochs = 30, callbacks = [model_es])
+end_time = time.time()
+elapsed_time = end_time - start_time
+print("Elapsed time:", elapsed_time, "seconds")
+
+# Evaluate Model
+print("Evaluating Model...")
+results = model.evaluate(val_images, verbose = 0)
+print("    Validation Loss: {:.5f}".format(results[0]))
+print("Validation Accuracy: {:.2f}%".format(results[1] * 100))
+
+#saving the model
+model.save("asl_alphabet_model_finally.h5")
+
+# create a figure with two subplots
+plt.figure(figsize = (12, 6))
+
+# loss plot
+
+plt.subplot(1, 2, 1)
+plt.plot(history.history['loss'], label = 'Training Loss')
+plt.plot(history.history['val_loss'], label = 'Validation Loss')
+plt.xlabel('Epoch')
+plt.ylabel('Loss')
+plt.title('Training and Validation Loss')
+plt.legend()
+
+# accuracy plot
+
+plt.subplot(1, 2, 2)
+plt.plot(history.history['accuracy'], label = 'Training Accuracy')
+plt.plot(history.history['val_accuracy'], label = 'Validation Accuracy')
+plt.xlabel('Epoch')
+plt.ylabel('Accuracy')
+plt.title('Training and Validation Accuracy')
+plt.legend()
+
+# display the plot
+
+plt.tight_layout()
+plt.show()
+
+#PREDICTIONS
+imgs_dir = 'C:\\Users\\Soha Raqshi\\Desktop\\random\\asl\\asl_alphabet_test'
+imgs = os.listdir(imgs_dir)
+
+class_mapping = train_images.class_indices
+
+def get_class_label(predictions, class_mapping):
+    labels_mapping = {v: k for k, v in class_mapping.items()}
+    predicted_labels = [labels_mapping[pred] for pred in predictions]
+    return predicted_labels
+
+def predict_image_class(model, img_path, class_mapping):
+    img = cv2.imread(os.path.join(imgs_dir, img_path))
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    img = np.expand_dims(cv2.resize(img, (64, 64)), axis = 0)
+    predictions = np.argmax(model.predict(img, verbose = 0), axis = 1)
+    predicted_labels = get_class_label(predictions, class_mapping)
+    return predicted_labels
+
+for img in imgs:
+    predicted_labels = predict_image_class(model, img, class_mapping)
+    print(f'Predicted Labels {img} -----> {predicted_labels}')
